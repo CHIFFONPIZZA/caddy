@@ -866,6 +866,24 @@ func (clientauth *ClientAuthentication) ConfigureTLSConfig(cfg *tls.Config) erro
 	// enforce CA verification by adding CA certs to the ClientCAs pool
 	if clientauth.ca != nil {
 		cfg.ClientCAs = clientauth.ca.CertPool()
+	} else if (cfg.ClientAuth == tls.RequireAndVerifyClientCert ||
+		cfg.ClientAuth == tls.VerifyClientCertIfGiven) &&
+		len(clientauth.TrustedLeafCerts) == 0 &&
+		len(clientauth.VerifiersRaw) == 0 {
+		// GHSA-hffm-g8v7-wrv7 closed the silent fail-open where a CA file
+		// path was given but failed to load. The companion path — an
+		// operator who chose `verify_if_given` / `require_and_verify`
+		// (or whose configuration triggered the same default) but never
+		// configured a CA, leaf-cert pin, or custom verifier at all —
+		// still falls through to Go's x509 verification with
+		// `Roots == nil`, which silently uses the OS system trust store
+		// and accepts any client certificate signed by a publicly-trusted
+		// CA carrying the clientAuth EKU. Refuse the config rather than
+		// silently fall open.
+		return fmt.Errorf(
+			"client auth mode %q requires a trusted CA but none was configured (set trusted_ca_certs, trusted_ca_cert_files, or a `ca` module)",
+			clientauth.Mode,
+		)
 	}
 
 	// TODO: DEPRECATED: Only here for backwards compatibility.

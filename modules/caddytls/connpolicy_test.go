@@ -15,9 +15,11 @@
 package caddytls
 
 import (
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/caddyserver/caddy/v2"
@@ -321,6 +323,62 @@ func TestClientAuthenticationProvision(t *testing.T) {
 				if tt.ca.ca.CertPool() == nil {
 					t.Error("CertPool is nil, expected non-nil value")
 				}
+			}
+		})
+	}
+}
+
+// TestConfigureTLSConfigClientAuth_ModeWithoutCA guards against the GHSA-hffm
+// sibling: an operator who selects a verification mode but never configures a
+// CA, leaf-cert pin, or custom verifier. Without the fix, the resulting
+// tls.Config has ClientAuth=Require...VerifyClientCert and ClientCAs=nil, so
+// Go's x509.Verify falls back to the OS system roots and accepts any client
+// certificate signed by a publicly-trusted CA carrying the clientAuth EKU.
+func TestConfigureTLSConfigClientAuth_ModeWithoutCA(t *testing.T) {
+	cases := []struct {
+		name    string
+		ca      ClientAuthentication
+		wantErr bool
+	}{
+		{
+			name:    "require_and_verify with no trust anchor must error",
+			ca:      ClientAuthentication{Mode: "require_and_verify"},
+			wantErr: true,
+		},
+		{
+			name:    "verify_if_given with no trust anchor must error",
+			ca:      ClientAuthentication{Mode: "verify_if_given"},
+			wantErr: true,
+		},
+		{
+			name:    "require (no verify) without CA is allowed",
+			ca:      ClientAuthentication{Mode: "require"},
+			wantErr: false,
+		},
+		{
+			name:    "request (no verify) without CA is allowed",
+			ca:      ClientAuthentication{Mode: "request"},
+			wantErr: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := &tls.Config{}
+			err := tc.ca.ConfigureTLSConfig(cfg)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("ConfigureTLSConfig() err=%v, wantErr=%v", err, tc.wantErr)
+			}
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "requires a trusted CA") {
+					t.Fatalf("expected fail-closed error mentioning trusted CA, got %v", err)
+				}
+				return
+			}
+			// Sanity-check the non-error cases produced a non-verify mode.
+			if cfg.ClientAuth == tls.RequireAndVerifyClientCert ||
+				cfg.ClientAuth == tls.VerifyClientCertIfGiven {
+				t.Fatalf("unexpected verify mode set without CA: %v", cfg.ClientAuth)
 			}
 		})
 	}
